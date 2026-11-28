@@ -19,6 +19,21 @@ Features an intelligent **Pre-Download 100MB File Size Guard**: files exceeding 
 
 ---
 
+## 🔐 Security & Abuse Protection
+
+- **Access control** — `ADMIN_USER_IDS` (you) can save files on the PC; `ALLOWED_USER_IDS` limits who can use the bot. Leave it empty for a public bot: public users only get chat delivery, smaller size caps and an hourly rate limit.
+- **SSRF protection** — links that resolve to `localhost`, LAN ranges, link-local / cloud-metadata or other internal addresses are refused, so nobody can use the bot to probe your network.
+- **Responsive under load** — downloads run in worker threads with a concurrency cap; one big download no longer freezes the bot for everyone.
+- **Hard limits** — no playlist mass-downloads, per-download size cap, automatic cleanup of temp files (also after failed uploads) and of orphaned files on start-up.
+- **Split delivery** — files above Telegram's 50 MB bot limit arrive as numbered parts (`.001`, `.002`, …) with join instructions.
+
+## 🧪 Tests
+
+```bash
+pip install pytest
+python -m pytest tests -q
+```
+
 ## 📋 Prerequisites & Setup Guide
 
 ### 1. Getting a Telegram Bot Token (Step-by-Step)
