@@ -5,6 +5,7 @@ Includes smart pre-download size estimation and chunk splitter for Telegram deli
 """
 
 import os
+import time
 import uuid
 import glob
 from pathlib import Path
@@ -111,6 +112,8 @@ class MediaDownloader:
             'quiet': True,
             'no_warnings': True,
             'skip_download': True,
+            'noplaylist': True,
+            'socket_timeout': 20,
         }
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -161,7 +164,7 @@ class MediaDownloader:
 
                 return {
                     "title": info.get("title", "Video"),
-                    "duration": info.get("duration", 0),
+                    "duration": int(info.get("duration") or 0),
                     "uploader": info.get("uploader") or info.get("channel") or "Unknown",
                     "thumbnail": info.get("thumbnail"),
                     "max_height": max_h,
@@ -173,7 +176,36 @@ class MediaDownloader:
             return None
 
     @staticmethod
-    def download_video_at_resolution(url: str, target_height: int) -> Tuple[Optional[Path], str, int]:
+    def _common_opts(max_mb: int) -> Dict[str, Any]:
+        return {
+            'quiet': True,
+            'no_warnings': True,
+            'noplaylist': True,          # a playlist link must never download the whole playlist
+            'socket_timeout': 30,
+            'max_filesize': max(1, int(max_mb)) * 1024 * 1024,
+            'retries': 3,
+        }
+
+    @staticmethod
+    def file_size_mb(path: Path) -> float:
+        return path.stat().st_size / (1024 * 1024)
+
+    @staticmethod
+    def cleanup_old_files(max_age_hours: int = 24) -> int:
+        """Delete orphaned temp downloads/parts older than ``max_age_hours``."""
+        cutoff = time.time() - max_age_hours * 3600
+        removed = 0
+        for p in config.DOWNLOAD_DIR.glob("*"):
+            if p.is_file() and p.name.startswith(("vid_", "aud_")) and p.stat().st_mtime < cutoff:
+                try:
+                    p.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+        return removed
+
+    @staticmethod
+    def download_video_at_resolution(url: str, target_height: int, max_mb: Optional[int] = None) -> Tuple[Optional[Path], str, int]:
         """Download video at selected target height."""
         file_id = uuid.uuid4().hex[:8]
         out_tmpl = str(config.DOWNLOAD_DIR / f"vid_{file_id}.%(ext)s")
@@ -181,10 +213,9 @@ class MediaDownloader:
         fmt = f"bestvideo[height<={target_height}]+bestaudio/best[height<={target_height}]/best"
 
         ydl_opts = {
+            **MediaDownloader._common_opts(max_mb or config.MAX_DOWNLOAD_MB),
             'format': fmt,
             'outtmpl': out_tmpl,
-            'quiet': True,
-            'no_warnings': True,
             'merge_output_format': 'mp4',
         }
 
@@ -196,25 +227,24 @@ class MediaDownloader:
             matches = glob.glob(str(config.DOWNLOAD_DIR / f"vid_{file_id}.*"))
             if matches:
                 p = Path(matches[0])
-                size_mb = int(p.stat().st_size / (1024 * 1024))
+                size_mb = int(-(-p.stat().st_size // (1024 * 1024)))
                 return p, title, size_mb
-            return None, "File not found after download.", 0
+            return None, "Download skipped — the file may exceed the size limit.", 0
         except Exception as e:
             err = str(e)
             logger.error(f"Download failed for {url}: {err}")
             return None, f"Download error: {err[:120]}", 0
 
     @staticmethod
-    def download_audio(url: str) -> Tuple[Optional[Path], str, int]:
+    def download_audio(url: str, max_mb: Optional[int] = None) -> Tuple[Optional[Path], str, int]:
         """Download and extract audio as high-bitrate MP3 (320kbps)."""
         file_id = uuid.uuid4().hex[:8]
         out_tmpl = str(config.DOWNLOAD_DIR / f"aud_{file_id}.%(ext)s")
 
         ydl_opts = {
+            **MediaDownloader._common_opts(max_mb or config.MAX_DOWNLOAD_MB),
             'format': 'bestaudio/best',
             'outtmpl': out_tmpl,
-            'quiet': True,
-            'no_warnings': True,
             'postprocessors': [{
                 'key': 'FFmpegExtractAudio',
                 'preferredcodec': 'mp3',
@@ -230,9 +260,9 @@ class MediaDownloader:
             matches = glob.glob(str(config.DOWNLOAD_DIR / f"aud_{file_id}.*"))
             if matches:
                 p = Path(matches[0])
-                size_mb = int(p.stat().st_size / (1024 * 1024))
+                size_mb = int(-(-p.stat().st_size // (1024 * 1024)))
                 return p, title, size_mb
-            return None, "Audio file not found.", 0
+            return None, "Audio skipped — the file may exceed the size limit.", 0
         except Exception as e:
             logger.error(f"Audio extraction failed for {url}: {e}")
             return None, f"Extraction error: {str(e)[:120]}", 0
@@ -253,7 +283,7 @@ class MediaDownloader:
                 chunk = f_in.read(part_size_bytes)
                 if not chunk:
                     break
-                part_path = file_path.parent / f"{base_name}.part{part_num}"
+                part_path = file_path.parent / f"{base_name}.{part_num:03d}"
                 with open(part_path, "wb") as f_out:
                     f_out.write(chunk)
                 parts.append(part_path)
